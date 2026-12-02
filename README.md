@@ -53,7 +53,6 @@ Develop a reproducible supervised learning pipeline to distinguish between patie
 
 ### Exploratory Data Analysis (EDA) Findings
 * **Class imbalance:** 74.6% `PD` instances (188 patients) vs. 25.4% `Control` (64 patients), requiring evaluation metrics such as **F1-score**, **ROC-AUC**, and **PR-AUC**.
-* **Sex distribution:** Higher proportion of male patients in the `PD` group, whereas the `Control` group exhibits a more balanced distribution between sexes.
 * **Dimensionality reduction (PCA):** The first two principal components explain **22.35%** of the total variance (**PC1: 12.97%**, **PC2: 9.38%**) with substantial class overlap, indicating the need for nonlinear models or higher-dimensional representations.
 * **Collinearity:** Only **1.34%** of feature pairs exhibit strong linear correlation ($|r| > 0.80$), with most Pearson correlation coefficients centered near $r = 0$.
 
