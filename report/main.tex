@@ -1,0 +1,960 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{setspace}
+\onehalfspacing
+
+
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+\DeclareMathOperator*{\argmin}{arg\,min}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\DeclareMathOperator{\co}{co}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\sign}{sign}
+
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+\newtheorem{proposition}{Proposition}[section]
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{remark}{Remark}[section]
+
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage[table]{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=teal!70!black,urlcolor=blue!70!black]{hyperref}
+
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small Artificial Intelligence and Decision Making --- Project P12}
+\rhead{\small Parkinson's Disease Detection}
+\cfoot{\thepage}
+
+\title{\textbf{Supervised Classification Benchmark and Cost-Sensitive Decision Optimization for Parkinson's Disease Detection}\\[0.3em]
+\large Final Project --- Artificial Intelligence and Decision Making}
+
+\author{
+  \textbf{Pol Marc Ortiz Escobar} \\
+  \small \texttt{pol.ortizescobar@studio.unibo.it}
+  \and
+  \textbf{Maria Paulina Toro Rivera} \\
+  \small \texttt{maria.tororivera@studio.unibo.it}
+}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report formulates, implements, and evaluates a comparative supervised learning framework for the non-invasive detection of Parkinson's disease from speech acoustic biomarkers using the \textbf{"Parkinson's Disease Classification"} dataset from UCI ($n = 756$ recordings, $p = 754$ features, $188$ subjects and $64$ controls). From a mathematical optimization perspective, we analyze the existence, strong convexity, conditioning, Lagrangian duality, and non-differentiability properties of five classifier families: regularized Logistic Regression ($L_2$ and $L_1$), Support Vector Machines (linear and RBF kernel), Classification and Regression Trees (CART), Random Forests, and Multi-Layer Perceptrons (MLP). A patient-grouped experimental protocol (\texttt{StratifiedGroupKFold}) is designed to prevent data leakage across repeated recordings, and Karush-Kuhn-Tucker (KKT) optimality residuals are verified numerically. Finally, as an applied extension to clinical decision-making, we investigate probability calibration, regularization paths in the high-dimensional regime ($p \approx n$), and optimal classification threshold selection under asymmetric clinical cost matrices.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+
+\section{Problem, Motivation, and Exploratory Data Analysis}
+
+\subsection{Clinical motivation and decision question}
+Parkinson's disease (PD) is a progressive neurodegenerative disorder whose early diagnosis is critical for an efficient medical intervention. This is because approximately $90\%$ of patients suffer vocal impairment in early stages, and acoustic speech analysis provides a low-cost, non-invasive tool for diagnosing the illness as soon as possible.
+
+The objective of this project is to formulate and solve a binary supervised classification problem that maps a vector of vocal biomarkers $\bm{x}_i \in \mathbb{R}^p$ to the probability that a subject has Parkinson's disease versus a healthy control (the response variable notation changes depending on the model so it will be specified later). Beyond comparing standard predictive metrics, we investigate three specific research questions:
+\begin{enumerate}
+    \item How do the convexity, regularization, and non-smoothness properties of each classifier affect it's performance in a high-dimensional regime ($p \approx n$)?
+    \item Which subset of variables (acoustic biomarkers) is most informative when sparsity is enforced via $L_1$ penalties compared to tree-based feature importance?
+    \item How does the optimal decision rule shift when incorporating an asymmetric clinical cost matrix in which false negatives carry a higher penalty than false positives?
+\end{enumerate}
+
+\subsection{Dataset description and exploratory analysis}
+We use the \textit{Parkinson's Disease Classification} dataset from the UCI Machine Learning Repository. Its structural properties directly influence the mathematical modeling and data pre-processing protocol. After a quick inspection of the dataset we obtain:
+
+\begin{table}[H]
+    \centering
+    \caption{Summary statistics and exploratory indicators of the dataset.}
+    \label{tab:eda_summary}
+    \begin{tabular}{ll}
+        \toprule
+        \textbf{Dataset Property / Indicator} & \textbf{Value} \\
+        \midrule
+        Total voice recordings ($n$) & $756$ ($3$ per subject) \\
+        Predictor features ($p$) & $753$ \\
+        Unique subjects ($N$) & $252$ \\
+        Class distribution --- Parkinson's Disease ($y = 1$) & $74.6\%$ ($188$ subjects / $564$ recordings) \\
+        Class distribution --- Healthy Control ($y = 0$) & $25.4\%$ ($64$ subjects / $192$ recordings) \\
+        Feature pairs with high collinearity ($|r| > 0.80$) & $1.34\%$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+
+\begin{itemize}
+    \item \textbf{High dimensionality ($p \approx n$):} The dataset comprises $n = 756$ instances and $p = 754$ numerical acoustic features (including jitter, shimmer, Mel-Frequency Cepstral Coefficients, wavelet transforms, and Tunable Q-Factor Wavelet Transform parameters). Because the number of features nearly equals the sample size, explicit regularization is absolutely necessary to prevent overfitting and ensure generalization of the models.
+    \item \textbf{Hierarchical patient grouping:} The $756$ recordings belong to $252$ unique individuals ($188$ PD patients and $64$ healthy controls), with $3$ recordings per subject (each one is a sustained vowel repetition). Ignoring this group structure would leak subject-specific vocal traits between training and test sets because the model might predict that a certain sound comes from someone with PD, not that the sound pattern corresponds with PD.
+    \item \textbf{Class imbalance:} Exactly $74.6\%$ of instances are from individuals with PD and $25.4\%$ from healthy control individuals ($y=0$), requiring evaluation metrics beyond raw accuracy to account for class imbalance (since the model might perform well only in the more common class), such as Balanced Accuracy, F1-score, ROC-AUC, and Precision-Recall AUC.
+\end{itemize}
+
+We can also generate 2 important plots that will later also condition the modelling decissions:
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/eda_pca_collinearity.pdf}
+    \caption{Exploratory analysis of the dataset: PCA plots, and feature collinearity heatmap}
+    \label{fig:eda}
+\end{figure}
+
+Figure~\ref{fig:eda}(a) shows that $90\%$ of the total variance is concentrated in just $117$ principal components---meaning that the remaining $636$ dimensions ($84.5\%$ of the feature space) carry only $10\%$ of the variance---while Figure~\ref{fig:eda}(b) exposes strong intra-family block correlation, particularly within the Wavelet (bright yellow blocks, $\vert{}r\vert{} > 0.85$) and TQWT (periodic diagonal bands) groups. In a $p \approx n$ regime (where it is very probable to have lots of 0 eigenvalues because of running out of matrix rank), this local redundancy drives the smallest eigenvalues of $X^\top X$ close to zero, while they could be bigger than 0, severely ill-conditioning ($k>>1$) the optimization problem in many of the models that will be used, since the Hessian of the function used for optimization includes terms proportional to $X^\top X$ (which is proportional to the values seen in the correlation plot). This way, making explicit $L_2$ and $L_1$ regularization is indispensable to, on one hand, make the eigenvalues of the objective's Hessian not close to 0 or 0($L_2$), and on the other hand, eliminating variables that don't contribute new information to the response ($L_1$) so that there isn't high correlations, reducing the highest eigenvalue in the Hessian.
+
+
+\section{Mathematical Formulation and Theoretical Properties}
+
+Let the training set be $\mathcal{D} = \{(\bm{x}_i, y_i)\}_{i=1}^n$, where $\bm{x}_i \in \mathbb{R}^p$ denotes the standardized feature vector. Following standard optimization conventions, we write $y_i \in \{0, 1\}$ for probabilistic models (Logistic Regression and MLP) and $y_i \in \{-1, +1\}$ for maximum-margin classification (SVM).
+
+\subsection{Regularized Logistic Regression ($L_2$ and $L_1$)}
+Logistic regression models conditional class probabilities via the sigmoid link $\sigma(z) = (1 + e^{-z})^{-1}$, yielding $P(y_i = 1 \mid \bm{x}_i; \bm{w}, b) = \sigma(z_i) =\sigma(\bm{w}^\top \bm{x}_i + b)$. With a log-likelihood function:
+$$
+\ell(\bm{w}, b) = log(\mathcal{L}(\bm{w}, b)) = \sum_{i=1}^n \Big[ y_i \log(p_i) + (1 - y_i) \log(1 - p_i) \Big]
+$$
+Which gives us the negative log-likelihood:
+$$
+J(\bm{w}, b) = -\frac{1}{n} \ell(\bm{w}, b) = -\frac{1}{n} \sum_{i=1}^n \Big[ y_i \log(p_i) + (1 - y_i) \log(1 - p_i) \Big]
+$$
+And by substituting $p_i = \frac{1}{1+e^{-z_i}} $, $1-p_i = \frac{1}{1+e^{z_i}} $ into each term of the sum we obtain:
+$$
+\ell_{\log}(y_i, z_i) = -y_i z_i + \log\big(e^{z_i}(1 + e^{-z_i})\big) = -y_i z_i + \log(1 + e^{z_i})
+$$
+Then, minimizing the penalized negative log-likelihood leads to the unconstrained optimization problem, where the extra terms correspond to $L_2$ and $L_1$ regularization respectively:
+\begin{equation}
+    \min_{\bm{w} \in \mathbb{R}^p, \, b \in \mathbb{R}} \; f(\bm{w}, b) = \frac{1}{n} \sum_{i=1}^n \ell_{\log}\big(y_i, \bm{w}^\top \bm{x}_i + b\big) + \frac{\lambda_2}{2} \|\bm{w}\|_2^2 + \lambda_1 \|\bm{w}\|_1,
+    \label{eq:logreg}
+\end{equation}
+where $\lambda_1, \lambda_2 \ge 0$ control regularization strength.
+
+\begin{proposition}[Convexity and coercivity without regularization] The negative log-likelihood function without regularization is convex and not coercive when $rank(X) < p$, so there can be an infinite number of minimizers.
+\label{prop:unreg_noncoercive}
+\end{proposition}
+\begin{proof}[Proof sketch]
+The first and second derivative respect to $z_i$ for each term of the sum are:
+$$
+\frac{\partial \ell_{\log}}{\partial z_i} = -y_i + \frac{e^{z_i}}{1 + e^{z_i}} = p_i - y_i,
+$$
+$$
+\frac{\partial^2 \ell_{\log}}{\partial z_i^2} = \frac{\partial p_i}{\partial z_i} = \frac{e^{z_i}(1 + e^{z_i}) - e^{z_i} \cdot e^{z_i}}{(1 + e^{z_i})^2} = p_i(1 - p_i)
+$$
+Substituting on the gradient respect with to $w$ we obtain (using $\tilde{X} = [X \;\; \mathbf{1}_n]$):
+$$
+\nabla_{\bm{w}} f(\bm{w}, b) = \frac{1}{n} \sum_{i=1}^n \frac{\partial \ell_{\log}}{\partial z_i} \nabla_{\bm{w}} z_i = \frac{1}{n} \sum_{i=1}^n (p_i - y_i)\bm{x}_i = \frac{1}{n} \tilde{X}^\top (\bm{p} - \bm{y})
+$$ 
+And now using the expression of the Hessian and the second derivative found before:
+$$
+\nabla^2_{\bm{w}\bm{w}} f(\bm{w}, b) = \nabla_{\bm{w}} \left( \frac{1}{n} \sum_{i=1}^n (p_i - y_i)\bm{x}_i \right) = \frac{1}{n} \sum_{i=1}^n \bm{x}_i \big(\nabla_{\bm{w}} p_i\big)^\top
+$$
+Where $\nabla_{\bm{w}} p_i = \frac{\partial p_i}{\partial z_i} \nabla_{\bm{w}} z_i = p_i(1 - p_i)\bm{x}_i$, and with $D = \operatorname{diag}\big(p_1(1-p_1), \dots, p_n(1-p_n)\big) \in \mathbb{R}^{n \times n}$ we obtain:
+$$
+\nabla^2_{\bm{w}\bm{w}} f(\bm{w}, b) = \frac{1}{n} \sum_{i=1}^n p_i(1 - p_i) \bm{x}_i \bm{x}_i^\top = \frac{1}{n} \tilde{X}^\top D \tilde{X}
+$$
+Since $p_i \in (0,1)$, we know that $p_i(1-p_i) > 0$ and so $\forall \bm{v} \in \mathbb{R}^{p+1}$:
+$$
+\bm{v}^\top (\tilde{X}^\top D \tilde{X}) \bm{v} = (\tilde{X}\bm{v})^\top D (\tilde{X}\bm{v}) = \sum_{i=1}^n p_i(1-p_i)(\tilde{X}\bm{v})_i^2 \ge 0
+$$
+Meaning the Hessian is positive semidefinite $\nabla^2 f \succeq 0$ so the function is convex.\\
+Since in general $p$ can be bigger than $n$, it can happen that $X\bm{v} = 0$, so $\forall \bm{w} = t\cdot\bm{v}$ for $t \to +\infty$, $\Vert{}\bm{w}\Vert{}_2 \to \infty$ while $f(\bm{w}, b) = f(\bm{0}, b)$. So the function when $rank(X) < p$ is not coercive.
+\end{proof}
+
+\begin{proposition}[Convexity, coercivity, and conditioning for $\lambda_2 > 0, \lambda_1 = 0$]
+For the purely $L_2$-regularized case ($\lambda_1 = 0$, $\lambda_2 > 0$), the objective $f$ is $C^\infty$-smooth, coercive, and $\lambda_2$-strongly convex with respect to $\bm{w}$. Consequently, a unique global minimizer $(\bm{w}^*, b^*)$ exists.
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+The gradient and Hessian with respect to $\bm{w}$ are given by:
+\begin{equation}
+    \nabla_{\bm{w}} f(\bm{w}, b) = \frac{1}{n} X^\top (\bm{p} - \bm{y}) + \lambda_2 \bm{w}, \qquad
+    \nabla^2_{\bm{w}\bm{w}} f(\bm{w}, b) = \frac{1}{n} X^\top D X + \lambda_2 I_p,
+\end{equation}
+where $p_i = \sigma(\bm{w}^\top \bm{x}_i + b)$ and $D = \diag\big(p_1(1-p_1), \dots, p_n(1-p_n)\big) \succeq 0$. Since $X^\top D X \succeq 0$, it follows that $\nabla^2_{\bm{w}\bm{w}} f(\bm{w}, b) \succeq \lambda_2 I_p \succ 0$, certifying $\mu$-strong convexity with constant $\mu = \lambda_2$. Furthermore, because $\ell_{\log} \ge 0$, we have $f(\bm{w}, b) \ge \frac{\lambda_2}{2}\|\bm{w}\|_2^2 \to +\infty$ as $\|\bm{w}\|_2 \to \infty$, establishing coercivity and existence of a global minimizer via the Weierstrass theorem on compact sublevel sets. Finally, bounding $p_i(1-p_i) \le \frac{1}{4}$, the gradient $L$ constant for smoothness satisfies $L \le \frac{1}{4n}\lambda_{\max}(X^\top X) + \lambda_2$, ensuring that the condition number $\kappa = L/\mu$ remains bounded even under exact collinearity in $X$.
+\end{proof}
+
+\subsubsection{Non-smooth analysis and sparsity induced by $\lambda_1 > 0$}
+When $\lambda_1 > 0$, the penalty $\|\bm{w}\|_1 = \sum_{j=1}^p |w_j|$ is non-differentiable along the coordinate hyperplanes $w_j = 0$, while remaining convex and locally Lipschitz. Using the Clarke subdifferential, each coordinate satisfies:
+\begin{equation}
+    \partial_C |w_j| = \begin{cases}
+        \{\sign(w_j)\} & \text{if } w_j \neq 0, \\
+        [-1, 1] & \text{if } w_j = 0.
+    \end{cases}
+\end{equation}
+By the necessary and sufficient Clarke-Fermat optimality condition ($0 \in \partial_C f(\bm{w}^*, b^*)$), a weight vector $\bm{w}^*$ is globally optimal if and only if:
+\begin{equation}
+    \begin{cases}
+        \left[\frac{1}{n} X^\top (\bm{p}^* - \bm{y}) + \lambda_2 \bm{w}^*\right]_j = -\lambda_1 \sign(w_j^*) & \text{if } w_j^* \neq 0, \\[0.5em]
+        \left|\left[\frac{1}{n} X^\top (\bm{p}^* - \bm{y})\right]_j\right| \le \lambda_1 & \text{if } w_j^* = 0.
+    \end{cases}
+    \label{eq:clarke_l1}
+\end{equation}
+The second condition in \eqref{eq:clarke_l1} provides a direct mathematical explanation for automatic feature selection: any acoustic biomarker whose residual correlation with the prediction error does not exceed $\lambda_1$ is driven to zero.
+
+\subsection{Support Vector Machines: Primal, Duality, and Kernels}
+With labels $y_i \in \{-1, +1\}$, the SVM seeks a separating hyperplane $\bm{w}^\top \bm{x} + b = 0$ that maximizes the geometric margin $2/\|\bm{w}\|_2$. Since rescaling $(\bm{w}, b)$ doesn't change the hyperplane, we can set that the closest points to this hyperplane have $|\bm{w}^\top \bm{x}_i + b| = 1$ so every hyperplane has a unique set of parameters that define it. The objective is to separate the two classes, so the constraint can be modified to $y_i(\bm{w}^\top \bm{x}_i + b) \ge 1$, where it is prohibited for a point to be on the wrong side of the hyperplane. After this condition we get the minimization problem:
+\begin{equation}
+    \begin{aligned}
+        \min_{\bm{w} \in \mathbb{R}^p, \, b \in \mathbb{R}} \quad & \frac{1}{2} \|\bm{w}\|_2^2 
+        \\
+        \text{subject to} \quad & y_i(\bm{w}^\top \bm{x}_i + b) \ge 1, \quad i = 1, \dots, n,
+    \end{aligned}
+    \label{eq:svm_primal}
+\end{equation}
+
+The resulting problem is convex since the objective function is trivially convex, and the constraints are a set of affine inequalities. This leads to a unique solution with Hessian $I_p \succ 0$, so the objective is 1-strongly convex and 1-Lipschitz with respect to $\bm{w}$ ($\kappa = 1$).
+
+\subsubsection{Soft-margin SVM}
+In most datasets, a linearly separable solution doesn't exist or some point has too much impact on the separating hyperplane when some other would be better for generalization (outliers), so it is possible to allow some points to violate the margin restriction or even be misclassified. This is done by changing the restriction to $y_i(\bm{w}^\top \bm{x}_i + b) \ge 1 - \xi_i, \quad \xi_i \geq 0, i = 1\dots n$. This way a new problem is constructed by not only maximizing the margin, but penalizing for big values of $\xi_i$, so the model is as correct as possible without overfitting:
+\begin{equation}
+    \begin{aligned}
+        \min_{\bm{w} \in \mathbb{R}^p, \, b \in \mathbb{R}, \, \bm{\xi} \in \mathbb{R}^n} \quad & \frac{1}{2}\Vert{}\bm{w}\Vert{}_2^2 + C \sum_{i=1}^n \xi_i \\ \text{subject to} \quad & y_i(\bm{w}^\top \bm{x}_i + b) \ge 1 - \xi_i, \quad i = 1, \dots, n \\ & \xi_i \ge 0, \quad i = 1, \dots, n 
+    \end{aligned}
+    \label{eq:soft_svm_primal}
+\end{equation}
+
+Where the hyperparameter $C > 0$ controls the balance between maximizing the margin and penalizing for misclassifications. And the value of $\xi_i$ indicates:
+\begin{itemize}
+    \item $\xi_i = 0 \xrightarrow{}$ Correctly classified
+    \item $0 < \xi_i \leq 1 \xrightarrow{}$ Inside the margin
+    \item $\xi_i > 1 \xrightarrow{}$ Misclassified
+\end{itemize}
+Since the Hessian of this objective is the same as for the basic case, and the constraints are still affine inequalities, the objective is convex and has a unique solution with $\kappa=1$.
+
+\subsubsection{KKT conditions and Lagrangian dual formulation}
+Introducing Lagrange multipliers $\bm{\alpha} \in \mathbb{R}_+^n$ and $\bm{\beta} \in \mathbb{R}_+^n$, the Lagrangian associated with \eqref{eq:osft_svm_primal} is:
+\begin{equation}
+    \mathcal{L}(\bm{w}, b, \bm{\xi}, \bm{\alpha}, \bm{\beta}) = \frac{1}{2}\|\bm{w}\|_2^2 + C \sum_{i=1}^n \xi_i - \sum_{i=1}^n \alpha_i \big[y_i(\bm{w}^\top \bm{x}_i + b) - 1 + \xi_i\big] - \sum_{i=1}^n \beta_i \xi_i.
+\end{equation}
+Because the objective is convex and all constraints are affine (automatically satisfying constraint qualification), the KKT conditions are both necessary and sufficient for global optimality, and strong duality holds ($d^* = p^*$). First we verify stationarity:
+\begin{itemize}
+    \item \begin{equation}
+        \nabla_{\bm{w}} \mathcal{L} = \bm{w}^* - \sum_{i=1}^n \alpha_i^* y_i \bm{x}_i = \bm{0} \implies \bm{w}^* = \sum_{i=1}^n \alpha_i^* y_i \bm{x}_i
+    \end{equation}
+    \item \begin{equation}
+        \frac{\partial \mathcal{L}}{\partial b} = -\sum_{i=1}^n \alpha_i^* y_i = 0 \implies \sum_{i=1}^n \alpha_i^* y_i = 0
+    \end{equation}
+    \item \begin{equation}
+        \frac{\partial \mathcal{L}}{\partial \xi_i} = C - \alpha_i^* - \beta_i^* = 0 \implies C - \alpha_i^* - \beta_i^* = 0
+    \end{equation}
+\end{itemize}
+Then dual feasability, which requires that $\alpha_i^* \ge 0, \beta_i^* \ge 0$, and substituting the stationarity equality $C - \alpha_i^* = \beta_i^*$, we obtatin:
+\begin{equation}
+    0 \le \alpha_i^* \le C, \quad \beta_i^* \ge 0
+\end{equation}
+And lastly complementary slackness, which gives:
+\begin{equation}
+    \alpha_i^* \big[y_i(\bm{w}^{*\top} \bm{x}_i + b^*) - 1 + \xi_i^*\big] = 0, \qquad \beta_i^* \xi_i^* = 0
+\end{equation}
+Substituting the stationarity conditions back into $\mathcal{L}$ eliminates $\bm{w}$, $b$, $\bm{\xi}$, and $\bm{\beta}$ (with the dual feasibility condition $\beta_i \ge 0$ translating into the upper bound $\alpha_i \le C$ via $\beta_i = C - \alpha_i$). This yields the quadratic dual problem:
+\begin{equation}
+    \begin{aligned}
+        \max_{\bm{\alpha} \in \mathbb{R}^n} \quad & \sum_{i=1}^n \alpha_i - \frac{1}{2} \sum_{i=1}^n \sum_{j=1}^n \alpha_i \alpha_j y_i y_j (\bm{x}_i^\top \bm{x}_j) = \mathbf{1}_n^\top \bm{\alpha} - \frac{1}{2} \bm{\alpha}^\top Q \bm{\alpha} \\
+        \text{subject to} \quad & \sum_{i=1}^n \alpha_i y_i = 0, \qquad 0 \le \alpha_i \le C, \quad i = 1, \dots, n,
+    \end{aligned}
+\end{equation}
+where $Q \in \mathbb{R}^{n \times n}$ is the symmetric matrix with entries $Q_{ij} = y_i y_j (\bm{x}_i^\top \bm{x}_j)$.
+
+\begin{proposition}[Convexity and solution uniqueness]
+    The negative dual objective function is convex (objective function is concave) but there can be an infinite number of optimal solutions $\bm{\alpha*}$ (but only one optimal solution $\bm{w*}$ for the primal).
+\end{proposition}
+\begin{proof}[Proof sketch]
+    If we denote the dual objetive function $\mathcal{D}(\bm{\alpha}) = \mathbf{1}_n^\top \bm{\alpha} - \frac{1}{2} \bm{\alpha}^\top Q \bm{\alpha}$, it's gradient is:
+    $$
+        \nabla^2_{\bm{\alpha}\bm{\alpha}} (-\mathcal{D}(\bm{\alpha})) = Q
+    $$
+    For every vector $\bm{v} \in \mathbb{R}^n$: $\bm{v}^\top Q \bm{v} = \bm{v}^\top Y X X^\top Y \bm{v} = \Vert{}X^\top Y \bm{v}\Vert{}_2^2 \ge 0$.Which proves $Q \succeq 0$, so the dual objective is convex (the feasible space is also convex since it is the intersection of a hyperplane $\sum^n_{i=1}\alpha_iy_i=0$ and a closed hypercube $[0,C]^n$). And if $rank(X)<n$, $Q$ will have some 0 eigenvalue, so there could be an infinite amount of solutions $\bm{\alpha*}$ to the dual problem. But since it has been demonstrated before that the $\bm{w*}$ solution is unique, it can be shown that all solutions to the dual problem lead to the same primal solution.
+\end{proof}
+
+\subsubsection{The kernel trick}
+When the data isn't linearly separable in the euclidean space or the separating hyperplane doesn't perform too well, it is possible to project it onto another space where it is linearly separable producing a more complex non-linear frontier. Since the optimization happens on the dual space $\mathbb{R}^{n}$, and not on the primal $\mathbb{R}^{p}$, this new projection space can be very complex, since the only computation required for this method is for calculating distances between the data points in this new space (the matrix $Q$). In fact, this space can even be an infinite dimensional Hilbert space, which is what will be used on the later model.
+
+To compute the distances on this new space, normally the \textbf{Kernel trick} is used. Where for a non-linear transformation $\phi : \mathbb{R}^p \longrightarrow \mathcal{H}, \qquad \bm{x}_i \longmapsto \phi(\bm{x}_i)$, it can be shown that if the new space has certain properties, a kernel function $K : \mathbb{R}^p \times \mathbb{R}^p \to \mathbb{R}$ exists such that:
+$$
+K(\bm{x}_i, \bm{x}_j) = \langle \phi(\bm{x}_i), \phi(\bm{x}_j) \rangle_{\mathcal{H}}
+$$
+
+For the Gaussian Kernel or RBF, the function $K(\bm{x}_i, \bm{x}_j) = \exp(-\gamma \Vert{}\bm{x}_i - \bm{x}_j\Vert{}_2^2)$, $\gamma>0$ corresponds to the inner product on a infinite dimensional Hilbert space. And applying this kernel to the dual problem, we get:
+\begin{equation}
+    \begin{aligned}
+        \max_{\bm{\alpha} \in \mathbb{R}^n} \quad & \sum_{i=1}^n \alpha_i - \frac{1}{2} \sum_{i=1}^n \sum_{j=1}^n \alpha_i \alpha_j y_i y_j K(\bm{x}_i, \bm{x}_j) \\
+        \text{subject to} \quad & \sum_{i=1}^n \alpha_i y_i = 0, \qquad 0 \le \alpha_i \le C, \quad i = 1, \dots, n,
+    \end{aligned}
+    \label{eq:kernel_svm_dual}
+\end{equation}
+Which maintains convexity since:
+$$
+\begin{aligned} 
+    \bm{v}^\top Q \bm{v} &= \sum_{i=1}^n \sum_{j=1}^n v_i v_j y_i y_j K(\bm{x}_i, \bm{x}_j) \\ &= \left\langle \sum_{i=1}^n v_i y_i \phi(\bm{x}_i), \; \sum_{j=1}^n v_j y_j \phi(\bm{x}_j) \right\rangle_{\mathcal{H}} \\ &= \left\Vert{} \sum_{i=1}^n v_i y_i \phi(\bm{x}_i) \right\Vert{}_{\mathcal{H}}^2 \ge 0
+\end{aligned}
+$$
+which implies $Q \succeq 0$, so the objective is convex and the rest of the conditions stay the same as the linear case.
+
+\subsection{Decision Trees (CART) and Random Forests}
+
+Decision Trees provide a non-parametric approach to classification by
+recursively partitioning the feature space into regions associated with
+different class labels. In the present application, each observation
+corresponds to a speech recording represented by an acoustic feature
+vector $x_i \in \mathbb{R}^p$, and the objective is to assign it to one
+of the two classes (Parkinson's disease or healthy control).
+
+\paragraph{CART formulation.}
+The Classification and Regression Tree (CART) algorithm constructs a
+partition of the feature space into disjoint regions
+$\mathcal{R}_1,\ldots,\mathcal{R}_M$. Each internal node represents a
+binary split based on one feature and one threshold. More precisely,
+for a node containing the observation index set $I_m$, a candidate
+split is defined by a feature index $j \in \{1,\ldots,p\}$ and a
+threshold $s \in \mathbb{R}$. The observations are assigned to the
+left and right child nodes according to
+\[
+I_{\mathrm{left}}(j,s)
+=
+\{i \in I_m : x_{ij} \leq s\},
+\qquad
+I_{\mathrm{right}}(j,s)
+=
+\{i \in I_m : x_{ij} > s\}.
+\]
+
+The split is selected by minimizing the weighted impurity of the
+resulting child nodes:
+\[
+(j^*,s^*) =
+\arg\min_{j,s}
+\left[
+\frac{|I_{\mathrm{left}}(j,s)|}{|I_m|}
+H(I_{\mathrm{left}}(j,s))
++
+\frac{|I_{\mathrm{right}}(j,s)|}{|I_m|}
+H(I_{\mathrm{right}}(j,s))
+\right],
+\tag{11}
+\]
+where $H(I)$ denotes the impurity of a node and $|I|$ is the number
+of observations assigned to it. The weights account for the relative
+sizes of the two child nodes, so that the criterion measures their
+combined impurity rather than treating both groups equally regardless
+of their size.
+
+For binary classification, two common impurity measures are the
+Gini index and Shannon entropy. The Gini impurity is defined as
+\[
+H_{\mathrm{Gini}}(I)
+=
+2\widehat{p}_1(I)
+\left(1-\widehat{p}_1(I)\right),
+\]
+where $\widehat{p}_1(I)$ is the empirical proportion of positive-class
+observations in node $I$. Equivalently, it can be written as
+$\sum_{k\in\{0,1\}}\widehat{p}_k(I)
+(1-\widehat{p}_k(I))$.
+
+The entropy criterion is given by
+\[
+H_{\mathrm{Ent}}(I)
+=
+-\sum_{k\in\{0,1\}}
+\widehat{p}_k(I)\log \widehat{p}_k(I),
+\]
+with the convention $0\log 0=0$. Both criteria are non-negative and
+reach their minimum value, zero, when all observations in a node
+belong to the same class. They therefore favor splits that produce
+child nodes with more homogeneous class distributions.
+
+The CART procedure follows a greedy strategy: at each node, it
+selects the locally best feature-threshold pair according to the
+impurity criterion. This is a combinatorial optimization problem,
+since the algorithm compares candidate features and thresholds.
+Importantly, the locally optimal split does not necessarily lead to
+the globally optimal tree. The resulting model is therefore obtained
+through a sequence of local decisions rather than by solving a single
+global convex optimization problem.
+
+Once the tree has been constructed, a new observation is assigned
+to a terminal node according to the sequence of split rules. Its
+predicted class can be determined from the majority class in that
+leaf, while the empirical class proportions can be used to obtain
+class-probability estimates.
+
+\paragraph{Overfitting and ensemble learning.}
+A fully grown decision tree can exhibit high variance, as small
+changes in the training data may lead to different splits and
+predictions. This is particularly relevant in high-dimensional
+settings ($p\approx n$). Limiting the tree depth or the minimum
+number of samples per leaf can help reduce overfitting.
+
+Random Forests address this problem by combining $B$ trees
+trained on bootstrap samples. At each split, only a random
+subset of features is considered, with
+$m_{\mathrm{try}}=\lfloor\sqrt{p}\rfloor$ in our project.
+This reduces the correlation between trees and improves
+prediction stability. The final probability is obtained by
+averaging their individual predictions:
+
+\[
+\widehat{p}_{\mathrm{RF}}(x)
+=
+\frac{1}{B}\sum_{b=1}^{B}\widehat{p}_b(x).
+\]
+
+From an optimization perspective, CART relies on greedy
+combinatorial split selection, while Random Forests use
+randomization and aggregation to reduce prediction variance.
+
+\subsection{Multi-Layer Perceptron (MLP)}
+As a parametric nonlinear baseline, we consider a
+single-hidden-layer MLP with $H$ hidden units and ReLU
+activation, $\phi(z)=\max\{0,z\}$. Since ReLU is
+non-differentiable at $z=0$, its Clarke subdifferential
+at this point is $\partial^C\phi(0)=[0,1]$.
+The predicted probability is defined as
+
+\[
+\widehat{p}(x;\theta)
+=
+\sigma\left(W_2\phi(W_1x+b_1)+b_2\right),
+\qquad
+\theta=(W_1,b_1,W_2,b_2),
+\]
+
+where $\sigma$ is the logistic sigmoid function.
+
+Training minimizes binary cross-entropy with an
+$L_2$ weight-decay penalty:
+
+\[
+\min_{\theta} J(\theta)
+=
+-\frac{1}{n}\sum_{i=1}^{n}
+\left[
+y_i\log\widehat{p}(x_i;\theta)
++
+(1-y_i)\log(1-\widehat{p}(x_i;\theta))
+\right]
++
+\frac{\alpha}{2}\|\theta\|_2^2.
+\]
+
+Unlike Logistic Regression and the SVM formulation,
+the composition of affine transformations and nonlinear
+activations makes $J(\theta)$ non-convex. Consequently,
+the objective may contain multiple local minima and
+saddle points, meaning that the learned solution can
+depend on initialization and stochastic optimization
+dynamics.
+
+
+\section{Method: Optimization Algorithms and Numerical Validation}
+
+\subsection{Computational Solvers}
+Each mathematical formulation derived in Section 2 requires a numerical solver tailored to its smoothness, convexity, and dimensional structure:
+
+\begin{itemize}
+    \item \textbf{$L_2$-Regularized Logistic Regression (Damped Newton's Method):} 
+    Because the $L_2$-penalized log-loss is $C^\infty$-smooth and $\lambda_2$-strongly convex, it admits a unique global minimizer and a strictly positive definite Hessian ($\nabla^2 \mathcal{L}(\bm{w}) \succeq \lambda_2 I_p \succ 0$). We minimize it via a damped Newton method, updating $\bm{w}_{k+1} = \bm{w}_k - \eta_k [\nabla^2 \mathcal{L}(\bm{w}_k)]^{-1} \nabla \mathcal{L}(\bm{w}_k)$ (solved via Cholesky factorization rather than explicit matrix inversion), where $\eta_k \in (0, 1]$ is determined by backtracking line search (which searches for a "good enough" value on the 1D function determined by $\mathcal{L}(\bm{w_k + \eta \bm{d_k}})$) to ensure global convergence far from the optimum, since very far from it curvature can change rapidly and a big step could lead to the algorithm getting stuck. Although forming and factorizing the Hessian costs $\mathcal{O}(np^2 + p^3)$ per iteration, it remains computationally fast for our moderate feature dimensionality ($p = 753$), while accounting for narrow valleys on the search space that would slow down convergence due to some high feature correlations ($\kappa \gg 1$).
+
+    \item \textbf{Elastic Net ($L_1 + L_2$) Logistic Regression (SAGA):}
+    Since the $\ell_1$ penalty is non-differentiable whenever $w_j = 0$, standard smooth gradient methods fail. To minimize the composite objective $\mathcal{L}(\bm{w}) = \frac{1}{n}\sum_{i=1}^n f_i(\bm{w}) + \lambda_1 \|\bm{w}\|_1$—where $f_i(\bm{w}) = \ell_i(\bm{w}) + \frac{\lambda_2}{2}\|\bm{w}\|_2^2$ groups the smooth logistic loss and $L_2$ term—we employ SAGA, a variance-reduced proximal stochastic gradient method. At iteration $t$, SAGA samples an instance $i_t \in \{1, \dots, n\}$ uniformly at random, forms an unbiased gradient estimate $\bm{v}^{(t)} = \nabla f_{i_t}(\bm{w}^{(t)}) - \bm{g}_{i_t}^{(t)} + \frac{1}{n}\sum_{i=1}^n \bm{g}_i^{(t)}$ from a table of stored past gradients $\bm{g}_i^{(t)}$ (updating $\bm{g}_{i_t}^{(t+1)} = \nabla f_{i_t}(\bm{w}^{(t)})$), and applies the proximal step derived from Clarke's subdifferential optimality condition $\bm{0} \in \partial \mathcal{L}(\bm{w})$ \eqref{eq:clarke_l1}:
+    \begin{equation}
+        \bm{w}^{(t+1)} = \mathcal{S}_{\gamma \lambda_1}\!\left(\bm{w}^{(t)} - \gamma \bm{v}^{(t)}\right), \qquad \mathcal{S}_\tau(z) = \operatorname{sign}(z)\max(|z| - \tau, 0),
+    \end{equation}
+    where $\gamma > 0$ is the step size (bounded by the sample-wise smoothness constant $L_{\max}$) and the soft-thresholding operator $\mathcal{S}_\tau(\cdot)$ acts component-wise. Variance reduction eliminates stochastic gradient noise to ensure linear convergence under strong convexity ($\mu = \lambda_2 > 0$), while exact proximal thresholding drives redundant features strictly to zero.
+
+    \item \textbf{Kernel Dual SVM (Sequential Minimal Optimization, SMO):} 
+    Solving the quadratic dual program \eqref{eq:kernel_svm_dual} directly with standard interior-point solvers requires $\mathcal{O}(n^3)$ time and $\mathcal{O}(n^2)$ memory. SMO exploits the structure of the linear equality constraint $\sum_{i=1}^n \alpha_i y_i = 0$ by decomposing the problem into the smallest possible analytical subproblems involving only two multipliers $(\alpha_i, \alpha_j)$ at each step. Because updating two variables along the line $y_i \alpha_i + y_j \alpha_j = \text{const}$ reduces to a one-dimensional clipped quadratic maximization, each subproblem is solved in closed form, iterating over KKT-violating pairs until global optimality is reached.
+
+   \item \textbf{CART and Random Forests (Greedy Impurity Minimization):}
+Unlike smooth optimization methods, decision tree construction
+is based on discrete feature-threshold choices. CART uses a
+top-down greedy strategy, evaluating candidate splits
+$(j,s)$ at each node and selecting the one that maximizes
+the reduction in Gini impurity:
+
+\[
+\Delta G(j,s)
+=
+G(I_m)
+-
+\frac{|I_L|}{|I_m|}G(I_L)
+-
+\frac{|I_R|}{|I_m|}G(I_R),
+\]
+
+where $G(I)=2\widehat{p}_1(I)(1-\widehat{p}_1(I))$.
+Random Forests improve prediction stability by combining
+trees trained on bootstrap samples and considering random
+feature subsets at each split, reducing the correlation
+and variance of individual trees.
+
+
+\item \textbf{Multi-Layer Perceptron (Backpropagation with Adam):}
+Due to the composition of affine transformations and
+nonlinear activations, the MLP objective is non-convex
+and may contain multiple local minima and saddle points.
+To optimize this objective, gradients with respect to
+all network weights and biases are computed using
+backpropagation, which applies the chain rule
+recursively from the output layer towards the input
+layer. This allows gradients to be calculated efficiently
+for all network parameters.
+
+The resulting gradients are then used by the Adam
+(Adaptive Moment Estimation) optimizer, which combines
+momentum with adaptive learning rates. At iteration $t$,
+given the gradient $g_t=\nabla_\theta J(\theta_t)$,
+Adam updates exponentially weighted estimates of the
+first and second gradient moments:
+
+\[
+m_t=\beta_1m_{t-1}+(1-\beta_1)g_t,
+\]
+
+\[
+v_t=\beta_2v_{t-1}+(1-\beta_2)g_t^2,
+\]
+
+where $\beta_1$ and $\beta_2$ control the decay rates
+of the estimates, and $g_t^2$ denotes element-wise
+squaring. The first moment $m_t$ smooths the gradient
+direction, while the second moment $v_t$ estimates
+the magnitude of recent gradients.
+
+Since both estimates are initialized at zero, Adam
+applies bias correction:
+
+\[
+\widehat{m}_t=\frac{m_t}{1-\beta_1^t},
+\qquad
+\widehat{v}_t=\frac{v_t}{1-\beta_2^t}.
+\]
+
+The network parameters are finally updated according
+to
+
+\[
+\theta_{t+1}
+=
+\theta_t-
+\eta\frac{\widehat{m}_t}
+{\sqrt{\widehat{v}_t}+\varepsilon},
+\]
+
+where $\eta$ is the learning rate and
+$\varepsilon>0$ ensures numerical stability. By
+adapting the learning rate separately for each
+parameter, Adam can handle differences in gradient
+scales and improve optimization in complex,
+non-convex parameter spaces.
+
+Although Adam does not guarantee convergence to a
+global minimum, it can find a parameter configuration
+with good predictive performance. In our experiment,
+the trained MLP achieves the highest test ROC-AUC
+(0.875) and Balanced Accuracy (0.754) among the
+evaluated models. Its ability to capture nonlinear
+relationships, together with Adam's adaptive updates,
+may contribute to this result. However, this
+demonstrates better empirical performance rather
+than proving that the local minimum found is
+mathematically better than the solutions of the
+other models, since each model minimizes a different
+objective function.
+\end{itemize}
+\subsection{Numerical verification of KKT residuals and conditioning}
+Before running the full benchmark, we validate our theoretical derivations numerically on a leak-free, patient-grouped training split standardized exclusively using training statistics:
+\begin{enumerate}
+    \item \textbf{Linear SVM KKT residuals (Table~\ref{tab:svm_kkt}):} Evaluating the dual solution ($C = 1.0$) on the standardized training set, we can reconstruct the primal weight vector $\bm{w}^* = \sum_{i=1}^n \alpha_i^* y_i \bm{x}_i$ and slack variables $\xi_i^* = \max(0, 1 - y_i f(\bm{x}_i))$. This way we can verify that all KKT optimality residuals remain below $10^{-5}$ (yielding a duality gap $|P^* - D^*| = 5.61 \times 10^{-5}$), while $32.34\%$ of training samples act as active support vectors ($\alpha_i^* > 0$).
+    \item \textbf{Effect of $\lambda_2$ on conditioning (Table~\ref{tab:logreg_conditioning}):} For smooth $L_2$-regularized Logistic Regression, we compute the global Hessian condition number $\kappa = L/\mu = \big(\frac{1}{4n}\lambda_{\max}(X_{\mathrm{train}}^\top X_{\mathrm{train}}) + \lambda_2\big)/\lambda_2$ and record the iteration count of the Newton--Cholesky solver ($\mathrm{tol} = 10^{-5}$) across $\lambda_2 \in \{10^{-4}, 10^{-2}, 10^0\}$.
+    \item \textbf{Elastic Net ($L_1 + L_2$) subgradient optimality and sparsity (Table~\ref{tab:enet_verification}):} Fixing $\lambda_2 = 10^{-1}$ to preserve strong convexity ($\mu = \lambda_2 > 0$) in the high-dimensional regime ($n_{\mathrm{train}} < p$), since the training did not converge for smaller values of $\lambda_2$, and optimizing the composite objective via SAGA ($\mathrm{tol} = 10^{-5}$) across $\lambda_1 \in \{10^{-3}, 10^{-2}, 10^{-1}\}$, we verify that Clarke's subgradient optimality residual for $\bm{0} \in \nabla g(\bm{w}^*) + \lambda_1 \partial \|\bm{w}^*\|_1$ (with $g(\bm{w}) = \ell(\bm{w}) + \frac{\lambda_2}{2}\|\bm{w}\|_2^2$) remains below $3 \times 10^{-4}$, while the feature sparsity scales from $21.4\%$ to $97.9\%$ as the value of $\lambda_1$ increases.
+\end{enumerate}
+
+\begin{table}[H]
+    \centering
+    \caption{Numerical verification of KKT optimality conditions, duality gap, and active support vector ratio for the Linear SVM ($C = 1.0$) on the standardized training set.}
+    \label{tab:svm_kkt}
+    \begin{tabular}{llc}
+        \toprule
+        \textbf{KKT Criterion / Metric} & \textbf{Mathematical Form} & \textbf{Value ($C = 1.0$)} \\
+        \midrule
+        Dual Stationarity & $\big|\sum_{i=1}^n \alpha_i^* y_i\big|$ & $3.19 \times 10^{-16}$ \\
+        Primal Feasibility & $\max_i \max(0, 1 - \xi_i^* - y_i f(\bm{x}_i), -\xi_i^*)$ & $0.00$ \\
+        Dual Feasibility & $\max_i \max(0, -\alpha_i^*, \alpha_i^* - C)$ & $0.00$ \\
+        Complementary Slackness & $\max_i \max\big(|\alpha_i^*(1 - \xi_i^* - y_i f(\bm{x}_i))|, \, |(C - \alpha_i^*)\xi_i^*|\big)$ & $2.12 \times 10^{-6}$ \\
+        \midrule
+        Duality Gap & $|P^* - D^*|$ & $5.61 \times 10^{-5}$ \\
+        Active Support Vector Ratio & $\frac{1}{n}\sum_{i=1}^n \mathbb{I}(\alpha_i^* > 0)$ & $32.34\%$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Effect of $L_2$ regularization strength ($\lambda_2$) on the global Hessian condition number $\kappa = L/\mu$ and Newton--Cholesky iteration count ($\|\nabla f(\bm{w})\|_2 < 10^{-5}$).}
+    \label{tab:logreg_conditioning}
+    \begin{tabular}{ccc}
+        \toprule
+        \textbf{Regularization ($\lambda_2$)} & \textbf{Condition Number ($\kappa = L/\mu$)} & \textbf{Newton Iterations} \\
+        \midrule
+        $10^{-4}$ & $2.56 \times 10^{5}$ & 11 \\
+        $10^{-2}$ & $2.56 \times 10^{3}$ & 8 \\
+        $10^{0}$ & $2.66 \times 10^{1}$ & 5 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Subgradient KKT optimality residual and induced feature sparsity for Elastic Net ($L_1 + L_2$) Logistic Regression ($\lambda_2 = 10^{-1}$ fixed, SAGA solver).}
+    \label{tab:enet_verification}
+    \begin{tabular}{cccc}
+        \toprule
+        \textbf{$L_1$ Penalty ($\lambda_1$)} & \textbf{$L_2$ Penalty ($\lambda_2$)} & \textbf{Subgradient Residual} & \textbf{Active Features (Sparsity)} \\
+        \midrule
+        $10^{-3}$ & $10^{-1}$ & $2.80 \times 10^{-4}$ & $592/753$ ($21.4\%$) \\
+        $10^{-2}$ & $10^{-1}$ & $1.60 \times 10^{-4}$ & $196/753$ ($74.0\%$) \\
+        $10^{-1}$ & $10^{-1}$ & $9.31 \times 10^{-6}$ & $16/753$ ($97.9\%$) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Implementation and Experimental Protocol}
+
+\subsection{Preventing patient-level data leakage}
+Because the dataset contains $3$ vocal recordings for each of the $252$ subjects, a standard random split (\texttt{train\_test\_split}) would place recordings from the same patient into both training and test folds, so the model would be able to memorize the speaking pattern of a patient, this way artificially inflating it's score on the test dataset.
+
+To ensure realistic out-of-sample evaluation on unseen subjects:
+\begin{enumerate}
+    \item We perform an initial stratified group split (\texttt{GroupShuffleSplit}, $80\%$ train = $201$ subjects / $603$ recordings; $20\%$ test = $51$ subjects / $153$ recordings) grouped by patient \texttt{id}, so each patient's 3 recordings are all placed on one of the 2 splits.
+    \item All hyperparameter tuning is done inside the training set via $5$-fold stratified group cross-validation (\texttt{StratifiedGroupKFold}, $K=5$), keeping the test set completely untouched until final evaluation.
+    \item All preprocessing steps (\texttt{StandardScaler} and zero-variance filtering) are encapsulated inside a \texttt{scikit-learn} \texttt{Pipeline}, fitted exclusively on each training fold.
+\end{enumerate}
+
+\subsection{Hyperparameter search space and reproducibility}
+All experiments are implemented in Python 3 using \texttt{numpy}, \texttt{scipy}, \texttt{scikit-learn}, and \texttt{matplotlib} with a fixed random seed (\texttt{random\_state = 42}). A shallow Decision Tree (\texttt{max\_depth = 3}) serve as a baseline. Grid search spaces explored via \texttt{StratifiedGroupKFold} are summarized in Table \ref{tab:hyperparameters}.
+
+\begin{table}[H]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4pt}
+    \caption{Hyperparameter grid explored.}
+    \label{tab:hyperparameters}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Model} & \textbf{Tuned hyperparameters} & \textbf{Search grid} \\
+        \midrule
+        LogReg ($L_2$) & Inv. reg. $C = 1/(n\lambda_2)$ & $\{10^{-4}, 10^{-3}, 10^{-2}, 10^{-1}, 1, 10\}$ \\
+        LogReg ($L_1 + L_2$) & Inv. reg. $C$, mixing ratio $\rho$ & $C \in \{10^{-2}, 10^{-1}, 0.5, 1, 5\}$, $\rho \in \{0.2, 0.5, 0.8\}$ \\
+        SVM (Linear \& RBF) & Penalty $C$, bandwidth $\gamma$ & $C \in \{0.1, 1, 10, 50\}$, $\gamma \in \{\text{scale}, 10^{-3}, 10^{-2}\}$ \\
+        Decision Tree (CART) & Max depth, min leaf & $\text{max\_depth} \in \{3, 5, 8, \text{None}\}$, $\text{min\_leaf} \in \{1, 5, 10\}$ \\
+        Random Forest & Trees $B$, max depth & $B \in \{100, 300\}$, $\text{max\_depth} \in \{5, 10, \text{None}\}$ \\
+        MLP (1 hidden layer) & Hidden units $H$, decay $\alpha$ & $H \in \{32, 64, 128\}$, $\alpha \in \{10^{-3}, 10^{-2}, 10^{-1}\}$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Where for the Logistic Regression ($L_1 +L_2$) we have that $\frac{1-\rho}{2nC} = \frac{\lambda_2}{2}$, $\frac{\rho}{nC} = \lambda_1$, so each combination $(C^*, \rho^*)$ uniquely determines a set of $(\lambda_1, \lambda_2)$. This notation is because it is what \texttt{scikit-learn} uses, since it optimizes the function:
+$$
+J(\bm{w}, b) = C \sum_{i=1}^n \ell_{\log}\big(y_i, \bm{w}^\top \bm{x}_i + b\big) + \rho \Vert{}\bm{w}\Vert{}_1 + \frac{1 - \rho}{2}\Vert{}\bm{w}\Vert{}_2^2
+$$
+
+\section{Experiments, Results, and Extensions}
+
+\subsection{Experiment 1: Comparative classification benchmark}
+Table~\ref{tab:benchmark} reports the optimal hyperparameters selected via $5$-fold patient-grouped cross-validation alongside validation stability and held-out test performance across the $51$ unseen subjects ($153$ recordings).
+
+\begin{table}[H]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4.5pt}
+    \caption{Optimal hyperparameters selected via patient-grouped CV (\texttt{StratifiedGroupKFold}, $K=5$) and comparative performance on the held-out test set.}
+    \label{tab:benchmark}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X cccc}
+        \toprule
+        \textbf{Model} & \textbf{Optimal Hyperparameters} &
+        \begin{tabular}{@{}c@{}}\textbf{CV}\\\textbf{ROC-AUC}\end{tabular} &
+        \begin{tabular}{@{}c@{}}\textbf{Test}\\\textbf{ROC-AUC}\end{tabular} &
+        \begin{tabular}{@{}c@{}}\textbf{Test}\\\textbf{Bal. Acc.}\end{tabular} &
+        \begin{tabular}{@{}c@{}}\textbf{Test}\\\textbf{F1}\end{tabular} \\
+        \midrule
+        Baseline Tree: depth 3 & $\text{depth} = 3$ (fixed) & $0.71 \pm 0.11$ & $0.666$ & $0.627$ & $0.835$ \\
+        Logistic Regression ($L_2$) & $C = 0.01$ & $0.84 \pm 0.09$ & $0.852$ & $0.734$ & $0.880$ \\
+        Logistic Regression ($L_1 + L_2$) & $C = 0.1, \; \rho = 0.8$ & $\mathbf{0.86 \pm 0.08}$ & $0.849$ & $0.712$ & $0.867$ \\
+        Linear SVM & $C = 0.1$ & $0.79 \pm 0.08$ & $0.766$ & $0.707$ & $0.851$ \\
+        RBF-Kernel SVM & $C = 1.0, \; \gamma = 10^{-3}$ & $0.81 \pm 0.10$ & $0.846$ & $0.675$ & $\mathbf{0.887}$ \\
+        Decision Tree (CART) & $\text{depth} = \text{None}, \; \text{leaf} = 10$ & $0.74 \pm 0.11$ & $0.730$ & $0.682$ & $0.843$ \\
+        Random Forest & $B = 300, \; \text{depth} = 10$ & $0.84 \pm 0.11$ & $0.863$ & $0.666$ & $0.878$ \\
+        MLP (Neural Network) & $H = 64, \; \alpha = 10^{-2}$ & $0.83 \pm 0.07$ & $\mathbf{0.875}$ & $\mathbf{0.754}$ & $0.861$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/roc_and_confusion.pdf}
+    \caption{ROC curves and confusion matrices evaluated on the $153$ recordings ($51$ patients) in the held-out test set.}
+    \label{fig:roc_cm}
+\end{figure}
+
+Several key findings emerge from Table~\ref{tab:benchmark} and Figure~\ref{fig:roc_cm}:
+\begin{itemize}
+    \item \textbf{Overall discriminative performance and leak-free generalization:} The single-layer \textbf{MLP} ($H = 64, \alpha = 10^{-2}$) achieves the highest held-out test ROC-AUC ($0.875$) and Balanced Accuracy ($0.754$), closely followed in overall ranking ability by \textbf{Random Forest} ($0.863$), \textbf{Logistic Regression ($L_2$)} ($0.852$), \textbf{Elastic Net ($L_1 + L_2$)} ($0.849$), and \textbf{RBF-Kernel SVM} ($0.846$). Across cross-validation folds, \textbf{Elastic Net} attains the highest mean ROC-AUC ($0.86 \pm 0.08$), and all test ROC-AUC scores lie within one standard deviation of their corresponding CV means, confirming that the patient-grouped protocol prevented optimistic leakage.
+    \item \textbf{Theoretical alignment of selected hyperparameters in $p \approx n$:} The tuned hyperparameters directly corroborate the optimization analysis in Section~2. Linear models consistently favor strong regularization ($C = 0.01$, i.e., $\lambda_2 \approx 0.166$ for $L_2$ Logistic Regression and $C = 0.1$ for Linear SVM) to counteract high variance on the eigenvalues of the Hessian ($\kappa \gg 1$) caused by high correlation on the Wavelet and TQWT feature blocks. Meanwhile, Elastic Net selects a high sparsity mixing ratio ($\rho = 0.8$ with $C = 0.1$, corresponding to $\lambda_1 \approx 0.0133$ and $\lambda_2 \approx 0.0033$), discarding redundant features while retaining an $\ell_2$ anchor for stability. For the \textbf{RBF-Kernel SVM}, grid search selects $\gamma = 10^{-3}$ ($C = 1.0$), raising Test ROC-AUC by $+0.080$ over the Linear SVM ($0.766 \to 0.846$).
+    \item \textbf{Variance reduction in tree ensembles:} Single decision trees struggle in high dimensions, with the shallow baseline ($d=3$) reaching $0.666$ Test ROC-AUC and tuned \textbf{CART} ($\text{min\_samples\_leaf} = 10$) only $0.730$. Aggregating $B = 300$ bootstrap trees of depth $10$ with random feature subsampling ($m_{\mathrm{try}} = \lfloor \sqrt{p} \rfloor$) in \textbf{Random Forest} boosts Test ROC-AUC to $0.863$ ($+0.133$ over CART), empirically confirming the variance-reduction mechanism in Section~2.3.
+    \item \textbf{Class-imbalance trade-offs in the confusion matrices:} Evaluating the $153$ test recordings ($114$ PD cases and $39$ healthy controls) at the default threshold $\tau = 0.5$ exposes two distinct behaviors in Figure~\ref{fig:roc_cm}. \textbf{RBF-Kernel SVM} and \textbf{Random Forest} heavily favor the majority PD class, achieving exceptional sensitivity ($110/114 = 96.5\%$ and $108/114 = 94.7\%$ true positives, with only $4$ and $6$ false negatives) and top F1-scores ($0.887$ and $0.878$), but misclassifying $24/39$ healthy controls as false positives ($38.5\%$ specificity), which decreases their Balanced Accuracy ($0.675$ and $0.666$). On the other hand, \textbf{MLP} and \textbf{Logistic Regression ($L_2$)} have a substantially higher specificity on healthy subjects ($26/39 = 66.7\%$ and $22/39 = 56.4\%$ true negatives), which leads to the highest Balanced Accuracy ($0.754$ and $0.734$) and motivating a later threshold optimization accounting for asymmetric clinical costs.
+\end{itemize}
+\subsection{Experiment 2: High dimensionality ($p \approx n$) and $L_1$ vs. $L_2$ regularization paths}
+To examine model behavior in the $p = 753 \approx n$ regime, we compute regularization paths across $28$ logarithmically spaced values of $C \in [10^{-3}, 10^2]$ using the same $5$-fold patient-grouped cross-validation protocol. Figure~\ref{fig:reg_paths} illustrates the resulting trade-off between discriminative performance and model sparsity:
+\begin{itemize}
+    \item \textbf{Clarke subdifferential thresholding ($C < 10^{-2}$):} As it is proven in \eqref{eq:clarke_l1}, every feature that doesn't exceed $\lambda_1$ on the expression, has it's weight driven towards 0. So for a strong regularization it is harder to attain the minimum value $\lambda_1$ and the weight vector collapses to the null vector ($\|\bm{w}\|_0 = 0$) yielding a ROC-AUC of 0.5 in training and test validation folds, since the model prediction always becomes $\bar{y}$. On the contrary, $L_2$ shrinks weights while keeping the features active, so even for small values of $C$ it attains a near-optimal performance ($\text{CV ROC-AUC} \approx 0.840$) at $C \approx 3 \times 10^{-3}$).
+    \item \textbf{High-dimensional feature selection at $C^* = 0.11$:} Once $C$ crosses the activation threshold around $10^{-2}$, $L_1$ validation performance rises and peaks at $C^* = 0.11$ ($\text{CV ROC-AUC} \approx 0.858$), outperforming the best dense $L_2$ model while retaining only \textbf{$6.6\%$ ($50/753$)} of the acoustic features.
+    \item \textbf{Linear separability and overfitting as $C \to 10^2$:} Consistent with Proposition~\ref{prop:unreg_noncoercive}, as regularization vanishes ($C \to 10^2$), both classifiers have it's weights explode ($\|\bm{w}\|_0 \to \infty$) and attain a $\text{Train ROC-AUC} = 1.000$ (above $C \approx 3 \times 10^{-2}$ for $L_2$ and $C \approx 0.4$ for $L_1$) because $p = 753$ exceeds the fold sample size ($n_{\text{fold}} \approx 482$), making the training data linearly separable with a parameter per data instance. Meanwhile, CV ROC-AUC degrades steadily to $0.788$ ($L_2$) and $0.812$ ($L_1$), while the $L_1$ active weight fraction approaches $62\%$ ($\approx n_{\text{fold}}$ variables), confirming the necessity of explicit norm regularization to prevent overfitting in high dimensions.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{figures/regularization_paths.pdf}
+    \caption{Regularization paths and sparsity in high dimensions ($L_1$ vs. $L_2$) across inverse regularization strength $C$: (a) mean Train vs. CV ROC-AUC ($\pm 1$ std. dev. shaded) and (b) fraction of non-zero weights $\|\bm{w}\|_0 / p$.}
+    \label{fig:reg_paths}
+\end{figure}
+
+\subsection{Experiment 3 (Extension 1): Probability calibration and cost-sensitive thresholds}
+
+The default classification threshold $\tau = 0.5$ implicitly assumes symmetric misclassification costs. In clinical PD screening, a false negative ($y=1,\hat{y}=0$) is potentially more costly than a false positive, since it may delay further medical assessment. Therefore, we investigate how probability calibration and asymmetric cost ratios affect the optimal decision threshold.
+
+Predicted probabilities from the MLP classifier are calibrated using Platt scaling, with performance assessed through the Brier score. The Brier score increases from 0.1137 before calibration to 0.1197 after calibration, indicating that Platt scaling does not improve the probabilistic predictions in this experiment.
+
+We then optimize the decision threshold using out-of-fold predictions from the training set, considering four false-negative to false-positive cost ratios. Table~\ref{tab:cost_sensitive} reports the resulting performance on the held-out test set.
+
+\begin{table}[htbp]
+\centering
+\caption{Impact of cost-sensitive threshold optimization on the calibrated MLP classifier.}
+\label{tab:cost_sensitive}
+\small
+\begin{tabular}{c c c c c c c c}
+\hline
+\textbf{Cost Ratio} &
+\textbf{Threshold} &
+\textbf{Recall} &
+\textbf{Specificity} &
+\textbf{Precision} &
+\textbf{F1} &
+\textbf{FN} &
+\textbf{FP} \\
+\hline
+1:1  & 0.51 & 0.982 & 0.385 & 0.824 & 0.896 & 2 & 24 \\
+3:1  & 0.22 & 1.000 & 0.103 & 0.765 & 0.867 & 0 & 35 \\
+5:1  & 0.12 & 1.000 & 0.103 & 0.765 & 0.867 & 0 & 35 \\
+10:1 & 0.01 & 1.000 & 0.000 & 0.745 & 0.854 & 0 & 39 \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+
+    \item \textbf{Probability calibration performance:}
+    Platt scaling increases the Brier score from 0.1137 to 0.1197. Therefore, the original MLP probabilities provide better performance according to this metric, and calibration does not yield an improvement in this case.
+
+    \item \textbf{Sensitivity improvement under asymmetric costs:}
+    As the relative cost of false negatives increases, the optimal threshold decreases from 0.51 (1:1) to 0.22 (3:1). At this threshold, recall reaches 1.000, eliminating all false negatives in the test set. The same recall is obtained for the 5:1 and 10:1 scenarios.
+
+    \item \textbf{Sensitivity-specificity trade-off:}
+    The improvement in recall comes at the expense of specificity. For the 3:1 and 5:1 scenarios, specificity decreases to 0.103, producing 35 false positives. Under the strictest screening scenario (10:1), specificity reaches zero, meaning that all 39 healthy recordings are classified as positive.
+
+    \item \textbf{Cost-sensitive decision-making:}
+    These results illustrate how the optimal decision rule changes when the classification objective incorporates asymmetric misclassification costs. Although lower thresholds reduce false negatives, excessively penalizing them can lead to an overly aggressive classifier with poor discrimination of healthy subjects.
+
+\end{itemize}
+
+Figure~\ref{fig:calibration} illustrates the reliability curves before and after Platt scaling, together with the diagonal representing perfect calibration.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.55\textwidth]{figures/experiment3_calibration.pdf}
+    \caption{Probability calibration before and after Platt scaling. The dashed diagonal represents perfect calibration}
+    \label{fig:reg_paths}
+\end{figure}
+
+\subsection{Experiment 4 (Extension 2): Biomarker interpretability and failure analysis}
+
+
+To investigate the interpretability of the classification models, we compare the top 15 acoustic features identified by three different approaches: the absolute coefficients of L1 Logistic Regression, permutation importance in the RBF-SVM, and Gini impurity reduction in the Random Forest. Additionally, we perform a failure analysis to identify subjects whose three vocal recordings are consistently misclassified across all eight benchmark models.
+
+Figures~\ref{fig:l1_importance}, \ref{fig:svm_importance}, and \ref{fig:rf_importance} show the 15 most important features according to each method.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.6\textwidth]{figures/experiment4_l1_logistic_regression.pdf}
+    \caption{Top 15 acoustic features ranked by absolute L1 Logistic Regression coefficients.}
+    \label{fig:l1_importance}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.60\textwidth]{figures/experiment4_rbf_svm_permutation_importance.pdf}
+    \caption{Top 15 acoustic features according to RBF-SVM permutation importance.}
+    \label{fig:svm_importance}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.60\textwidth]{figures/experiment4_random_forest_gini_importance.pdf}
+    \caption{Top 15 acoustic features according to Random Forest Gini importance.}
+    \label{fig:rf_importance}
+\end{figure}
+
+Several key findings emerge from the feature importance analysis and failure analysis:
+
+\begin{itemize}
+
+    \item \textbf{Sparse feature selection through L1 regularization:}
+    L1 Logistic Regression assigns the highest importance to \texttt{std\_delta\_delta\_log\_energy} (0.3768), followed by \texttt{tqwt\_entropy\_log\_dec\_33} (0.3603) and \texttt{std\_6th\_delta\_delta} (0.2686). The resulting ranking highlights the role of energy, entropy, and delta-related acoustic features in the linear classification model.
+
+    \item \textbf{RBF-SVM permutation importance:}
+    The RBF-SVM identifies \texttt{tqwt\_TKEO\_std\_dec\_6} as its most important feature (0.00556), followed by \texttt{det\_LT\_entropy\_shannon\_4\_coef} (0.00496) and \texttt{tqwt\_meanValue\_dec\_16} (0.00406). These results indicate that the nonlinear classifier relies on a different combination of acoustic variables compared with the sparse linear model.
+
+    \item \textbf{Random Forest feature importance:}
+    The Random Forest ranks \texttt{std\_delta\_delta\_log\_energy} first (0.01394), followed by \texttt{tqwt\_TKEO\_mean\_dec\_12} (0.01048) and \texttt{tqwt\_stdValue\_dec\_12} (0.00816). The recurrence of \texttt{std\_delta\_delta\_log\_energy} in both L1 Logistic Regression and Random Forest suggests that this variable is relevant across different model structures.
+
+    \item \textbf{Differences across feature selection methods:}
+    Although the three methods identify partially different feature rankings, some acoustic variables appear in more than one model. In particular, \texttt{std\_delta\_delta\_log\_energy} is highly ranked by both L1 Logistic Regression and Random Forest, while several TQWT-related features appear prominently across the three approaches. This indicates that different classifiers capture complementary aspects of the acoustic feature space.
+
+    \item \textbf{Failure analysis and model comparison:}
+    Table~\ref{tab:failure_errors} summarizes the number of incorrectly classified test recordings for each model. L1 Logistic Regression achieves the lowest number of errors (17 out of 153, corresponding to an error rate of 11.1\%), followed by Logistic Regression L2 and RBF-SVM, both with 21 errors (13.7\%). The baseline tree and CART show higher error rates of 20.3\% and 22.2\%, respectively.
+
+    \item \textbf{Consistent subject-level failures:}
+    No subject was found for which all three vocal recordings were misclassified by every model. This suggests that there are no test subjects presenting a consistently misclassified pattern across all eight classifiers under the criterion considered.
+
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Test-set classification errors across the eight benchmark models.}
+\label{tab:failure_errors}
+\begin{tabular}{lcc}
+\hline
+\textbf{Model} & \textbf{Misclassified recordings} & \textbf{Error rate} \\
+\hline
+Baseline Tree & 31/153 & 20.3\% \\
+Logistic Regression L2 & 21/153 & 13.7\% \\
+L1 Logistic Regression & 17/153 & 11.1\% \\
+Linear SVM & 24/153 & 15.7\% \\
+RBF-SVM & 21/153 & 13.7\% \\
+CART & 34/153 & 22.2\% \\
+Random Forest & 28/153 & 18.3\% \\
+MLP & 22/153 & 14.4\% \\
+\hline
+\end{tabular}
+\end{table}
+
+
+\section{Discussion and Limitations}
+
+\subsection{Connecting optimization theory with empirical findings}
+
+Our results highlight the importance of regularization in high-dimensional classification. Experiment 2 shows that L1 regularization retains only 6.6\% of the original features while achieving a CV ROC-AUC of 0.858. In Experiment 1, the MLP obtains the highest test ROC-AUC (0.875), while regularized models also show competitive performance.
+
+Experiment 3 demonstrates that cost-sensitive thresholds can increase sensitivity to 1.000, although this reduces specificity considerably. Finally, Experiment 4 shows that different models identify partially overlapping acoustic features, with L1 Logistic Regression achieving the lowest test error rate (11.1\%).
+
+\subsection{Limitations}
+
+\begin{itemize}
+
+    \item \textbf{Limited sample size:}
+    The dataset contains 756 recordings but only 252 independent subjects, limiting generalization.
+
+    \item \textbf{High dimensionality:}
+    The 753 acoustic features increase computational complexity and the risk of overfitting, requiring regularization and feature selection.
+
+    \item \textbf{Class imbalance:}
+    The larger number of Parkinson's recordings can lead to high sensitivity but relatively low specificity.
+
+    \item \textbf{External validity:}
+    Recordings were collected under controlled conditions. Performance may differ in noisy, real-world environments.
+
+    \item \textbf{Feature interpretability:}
+    Feature importance indicates predictive relevance, but does not establish causal relationships with Parkinson's disease.
+
+\end{itemize}
+
+Future work should focus on larger datasets, dimensionality reduction, improved feature selection, and external validation under different recording conditions.
+
+
+\section{Team Contributions}
+
+Both team members collaborated on overall methodological design, code cross-review, and presentation preparation. Primary individual responsibilities are detailed in Table \ref{tab:contributions}.
+
+\begin{table}[H]
+    \centering
+    \caption{Breakdown of individual team member contributions}
+    \label{tab:contributions}
+    \begin{tabular}{p{3.2cm}p{5.8cm}p{5.8cm}}
+        \toprule
+        \textbf{Team member} & \textbf{Pol Marc} & \textbf{Maria Paulina} \\
+        \midrule
+        \textbf{Mathematical Formulation} & Regularized Logistic Regression ($L_1/L_2$), coercivity, conditioning $\kappa$, SVM KKT duality, and Clarke subdifferentials (Sec. 2.1--2.2). & CART trees, Random Forests, MLP formulation, non-convexity, and expected cost minimization (Sec. 2.3--2.4, 5.3). \\
+        \midrule
+        \textbf{Experiments and Writing} & Numerical KKT/conditioning validation (Sec. 3), Benchmark (Exp. 1) and Experiment 2 on high dimensionality (Sec. 5.2). & EDA (Sec. 1), experimental protocol (Sec. 4), and clinical extensions (Exp. 3--4). \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+
+
+\begin{thebibliography}{99}
+
+\bibitem{uci_pd}
+C.~O. Sakar \textit{et al.}, ``Parkinson's Disease Classification,'' UCI Machine Learning Repository, 2018. Available at: \url{https://archive.ics.uci.edu/dataset/470/parkinson+s+disease+classification} (DOI: \texttt{10.24432/C5MS4X}).
+
+\bibitem{cs229_notes}
+A.~Ng and T.~Ma, ``CS229 Lecture Notes: Supervised Learning, Logistic Regression, Support Vector Machines, and Kernels,'' Stanford University, 2023. Available at: \url{https://cs229.stanford.edu/main_notes.pdf}.
+
+\bibitem{sklearn_logreg}
+Scikit-learn Developers, ``1.1.11. Logistic Regression: Mathematical Formulation, \texttt{saga}, Elastic-Net),'' \textit{Scikit-learn User Guide}. Available at: \url{https://scikit-learn.org/stable/modules/linear_model.html#logistic-regression}.
+
+\bibitem{sklearn_svm}
+Scikit-learn Developers, ``1.4.7. Support Vector Machines: Mathematical Formulation, Dual Problem, and Kernel Functions,'' \textit{Scikit-learn User Guide}. Available at: \url{https://scikit-learn.org/stable/modules/svm.html#mathematical-formulation}.
+
+\bibitem{ryaka_newton}
+A.~Ryaka, ``Newton Method Optimization in Logistic Regression,'' \textit{Medium}. Available at: \url{https://medium.com/@adityaryaka/newton-method-optimization-in-logistic-regression-bd490acdfac6}.
+
+\bibitem{defazio2014_saga}
+A.~Defazio, F.~Bach, and S.~Lacoste-Julien, ``SAGA: A fast incremental gradient method with support for non-strongly convex composite objectives,'' \textit{arXiv preprint arXiv:1407.0202}, 2014. Available at: \url{https://arxiv.org/abs/1407.0202}.
+
+\bibitem{jithin_smo}
+Jithin~J., ``Sequential Minimal Optimization for Support Vector Machines,'' \textit{Machine Learning Blog}, June 14, 2020. Available at: \url{https://bitmask93.github.io/ml-blog/Sequential-Minimal-Optimization-for-Support-Vector-Machines/}.
+
+\bibitem{kingma2015_adam}
+D.~P. Kingma and J.~Ba, ``Adam: A method for stochastic optimization,'' \textit{arXiv preprint arXiv:1412.6980}, 2015. Available at: \url{https://arxiv.org/abs/1412.6980}.
+
+\bibitem{sklearn_tree}
+Scikit-learn Developers, ``1.10. Decision Trees: Tree Algorithms (CART) and Mathematical Formulation,'' \textit{Scikit-learn User Guide}. Available at: \url{https://scikit-learn.org/stable/modules/tree.html#mathematical-formulation}.
+
+\bibitem{sklearn_rf}
+Scikit-learn Developers, ``1.11.2.1. Random Forests,'' \textit{Scikit-learn User Guide}. Available at: \url{https://scikit-learn.org/stable/modules/ensemble.html#random-forests}.
+
+\bibitem{cs229_trees}
+R. J. L. Townshend, ``CS229 Lecture Notes: Decision Trees and Ensembling Methods,'' Stanford University, 2018. Available at: \url{https://cs229.stanford.edu/notes_archive/cs229-notes-dt.pdf} and \url{https://cs229.stanford.edu/notes_archive/cs229-notes-ensemble.pdf}.
+
+\bibitem{breiman2001}
+L. Breiman, ``Random Forests,'' \textit{Machine Learning}, vol. 45, no. 1, pp. 5--32, 2001. Available at: \url{https://www.stat.berkeley.edu/~breiman/randomforest2001.pdf} (DOI: 10.1023/A:1010933404324).
+
+\end{thebibliography}
+
+\end{document}
